@@ -86,9 +86,7 @@ def _normalize_fx(df: pd.DataFrame) -> pd.DataFrame:
 
     # Case 1: simple rate_to_usd
     if {"month", "currency", "rate_to_usd"}.issubset(set(df.columns)):
-        # normalize currency code
         df["currency"] = df["currency"].astype(str).str.upper()
-        # enforce numeric
         df["rate_to_usd"] = pd.to_numeric(df["rate_to_usd"], errors="coerce")
         return df[["month", "currency", "rate_to_usd"]].dropna(subset=["rate_to_usd"])
 
@@ -129,6 +127,13 @@ def _load_from_xlsx(url_or_path: str) -> DataBundle:
         cash=_normalize_cash(_pick_sheet(xls, "cash")),
     )
 
+# track where data came from (for debugging in UI)
+_LAST_SOURCE: Dict[str, str] = {"type": "unknown", "path": ""}
+
+def data_source_meta() -> Dict[str, str]:
+    """Call after load_data() to see what was used."""
+    return dict(_LAST_SOURCE)
+
 def load_data(data_dir: Optional[Path] = None, remote_xlsx_url: Optional[str] = None) -> DataBundle:
     """
     Priority:
@@ -138,13 +143,16 @@ def load_data(data_dir: Optional[Path] = None, remote_xlsx_url: Optional[str] = 
     """
     url = (remote_xlsx_url or os.getenv("REMOTE_XLSX_URL", "")).strip()
     if url:
+        _LAST_SOURCE.update({"type": "remote_xlsx", "path": url})
         return _load_from_xlsx(url)
 
     d = data_dir or DATA_DIR
     xlsx_path = d / "data.xlsx"
     if xlsx_path.exists():
+        _LAST_SOURCE.update({"type": "local_xlsx", "path": str(xlsx_path)})
         return _load_from_xlsx(str(xlsx_path))
 
+    _LAST_SOURCE.update({"type": "csv_fallback", "path": str(d)})
     return DataBundle(
         actuals=_normalize_financial(pd.read_csv(d / "actuals.csv")),
         budget=_normalize_financial(pd.read_csv(d / "budget.csv")),
@@ -161,7 +169,6 @@ def _fx_to_usd_rate(df_row: pd.Series, fx: pd.DataFrame, amount_col="amount", cu
     cur = str(df_row.get(currency_col, "USD")).upper()
     m = str(df_row.get("month", ""))
 
-    # If already USD, rate = 1
     if cur == "USD":
         return 1.0
 
