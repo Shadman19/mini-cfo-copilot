@@ -1,10 +1,11 @@
 # agent/tools.py
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 import pandas as pd
 import matplotlib.pyplot as plt
 import os
+import re
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -15,10 +16,22 @@ class DataBundle:
     fx: pd.DataFrame
     cash: pd.DataFrame
 
-# ---------- Normalizers (handle different column names & formats) ----------
+# ----------------------- column utilities -----------------------
+ID_CANDIDATES = ["entity", "month", "currency"]
+AMOUNT_CANDIDATES = ["value", "amount", "amount_usd", "usd", "total", "usd_amount", "amt"]
+ACCOUNT_CANDIDATES = ["account", "gl_account", "category", "acct", "line_item", "account_name"]
+
 def _clean_cols(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
     df.columns = [c.strip().lower().replace(" ", "_") for c in df.columns]
+    return df
+
+def _ensure_col(df: pd.DataFrame, target: str, candidates: List[str]) -> pd.DataFrame:
+    if target not in df.columns:
+        for c in candidates:
+            if c in df.columns:
+                df = df.rename(columns={c: target})
+                break
     return df
 
 def _norm_month(df: pd.DataFrame) -> pd.DataFrame:
@@ -29,19 +42,34 @@ def _norm_month(df: pd.DataFrame) -> pd.DataFrame:
             pass
     return df
 
-def _ensure_col(df: pd.DataFrame, target: str, candidates) -> pd.DataFrame:
-    if target not in df.columns:
-        for c in candidates:
-            if c in df.columns:
-                df = df.rename(columns={c: target})
-                break
-    return df
+def _wide_to_long_if_needed(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    If there is no 'account' column but there are metric columns (Revenue/COGS/Opex…),
+    melt into long form: id_vars=[entity, month, currency], var_name='account', value_name='amount'
+    """
+    has_account = "account" in df.columns
+    has_amount  = any(c in df.columns for c in AMOUNT_CANDIDATES)
+    if has_account:
+        return df
+    # identify id vars present
+    id_vars = [c for c in ID_CANDIDATES if c in df.columns]
+    # if a single measure column exists (value/amount), we already are long form
+    if has_amount:
+        return df
+    # otherwise treat all non-id columns as measures and melt
+    measure_cols = [c for c in df.columns if c not in id_vars]
+    if not measure_cols:  # nothing to melt
+        return df
+    long_df = df.melt(id_vars=id_vars, value_vars=measure_cols,
+                      var_name="account", value_name="amount")
+    return long_df
 
 def _normalize_financial(df: pd.DataFrame) -> pd.DataFrame:
     df = _clean_cols(df)
-    df = _ensure_col(df, "account", ["gl_account", "category", "acct", "line_item", "account_name"])
-    df = _ensure_col(df, "amount", ["value", "amount_usd", "usd_amount", "usd", "total", "amt"])
-    df = _ensure_col(df, "currency", ["curr", "ccy"])
+    df = _ensure_col(df, "account", ACCOUNT_CANDIDATES)
+    df = _wide_to_long_if_needed(df)
+    df = _ensure_col(df, "amount", AMOUNT_CANDIDATES)
+    df = _ensure_col(df, "currency", ["ccy"])
     df = _norm_month(df)
     return df
 
@@ -55,25 +83,28 @@ def _normalize_fx(df: pd.DataFrame) -> pd.DataFrame:
 
 def _normalize_cash(df: pd.DataFrame) -> pd.DataFrame:
     df = _clean_cols(df)
-    df = _ensure_col(df, "balance", ["cash", "cash_usd", "ending_balance", "ending_cash"])
+    df = _ensure_col(df, "balance", ["cash", "cash_usd", "ending_balance", "ending_cash", "value", "amount"])
     df = _norm_month(df)
     return df
 
-# ---------- Loaders ----------
-def _load_from_xlsx(xlsx_url_or_path: str) -> DataBundle:
-    xls = pd.ExcelFile(xlsx_url_or_path)
-    def pick(name):
-        for s in xls.sheet_names:
-            if name.lower() == s.lower() or name.lower() in s.lower():
-                return pd.read_excel(xls, sheet_name=s)
-        # fallback: first sheet
-        return pd.read_excel(xls, sheet_name=0)
+# ----------------------- readers -----------------------
+def _pick_sheet(xls: pd.ExcelFile, wanted: str) -> pd.DataFrame:
+    # match 'actuals', 'actuals.csv', etc. (case-insensitive, substring ok)
+    w = wanted.lower()
+    for s in xls.sheet_names:
+        sl = s.lower()
+        if sl == w or w in sl or re.sub(r"\\W+", "", sl) == re.sub(r"\\W+", "", w):
+            return pd.read_excel(xls, sheet_name=s)
+    # fallback: first sheet
+    return pd.read_excel(xls, sheet_name=0)
 
+def _load_from_xlsx(url_or_path: str) -> DataBundle:
+    xls = pd.ExcelFile(url_or_path)
     return DataBundle(
-        actuals=_normalize_financial(pick("actuals")),
-        budget=_normalize_financial(pick("budget")),
-        fx=_normalize_fx(pick("fx")),
-        cash=_normalize_cash(pick("cash")),
+        actuals=_normalize_financial(_pick_sheet(xls, "actuals")),
+        budget=_normalize_financial(_pick_sheet(xls, "budget")),
+        fx=_normalize_fx(_pick_sheet(xls, "fx")),
+        cash=_normalize_cash(_pick_sheet(xls, "cash")),
     )
 
 def load_data(data_dir: Optional[Path] = None, remote_xlsx_url: Optional[str] = None) -> DataBundle:
@@ -88,34 +119,29 @@ def load_data(data_dir: Optional[Path] = None, remote_xlsx_url: Optional[str] = 
         cash=_normalize_cash(pd.read_csv(d / "cash.csv")),
     )
 
-# ---------- Helpers ----------
+# ----------------------- helpers -----------------------
 def _to_usd(df: pd.DataFrame, fx: pd.DataFrame, amount_col="amount", currency_col="currency") -> pd.Series:
-    # assume USD if currency column missing
     ser = df.get(amount_col, pd.Series([0.0] * len(df))).astype(float).copy()
     if currency_col in df.columns:
-        eur = df[currency_col].str.upper().eq("EUR")
+        eur = df[currency_col].astype(str).str.upper().eq("EUR")
         if eur.any():
             merged = df.loc[eur, ["month", amount_col]].merge(
                 fx[(fx["from"].str.upper() == "EUR") & (fx["to"].str.upper() == "USD")][["month", "rate"]],
-                on="month",
-                how="left",
+                on="month", how="left"
             )
             ser.loc[eur] = merged[amount_col].astype(float) * merged["rate"].fillna(1.0).astype(float)
     return ser
 
-# ---------- KPI tools ----------
+# ----------------------- KPIs -----------------------
 def revenue_vs_budget(month: str, data: Optional[DataBundle] = None) -> Dict[str, Any]:
     data = data or load_data()
     act = data.actuals.query("month == @month").copy()
     bud = data.budget.query("month == @month").copy()
-
-    # some datasets use 'revenue' in different casings/categories
     if "account" not in act.columns or "account" not in bud.columns:
         return {"summary": f"Couldn't find 'account' column for {month}.", "figure": None, "values": {}}
 
     act_rev = act[act["account"].str.lower() == "revenue"].copy()
     bud_rev = bud[bud["account"].str.lower() == "revenue"].copy()
-
     act_usd = _to_usd(act_rev, data.fx).sum()
     bud_usd = _to_usd(bud_rev, data.fx).sum()
     variance = act_usd - bud_usd
@@ -123,12 +149,8 @@ def revenue_vs_budget(month: str, data: Optional[DataBundle] = None) -> Dict[str
     fig = plt.figure(figsize=(5, 3))
     plt.bar(["Actual", "Budget"], [act_usd, bud_usd])
     plt.title(f"Revenue (USD) — {month}"); plt.ylabel("USD"); plt.tight_layout()
-
-    return {
-        "summary": f"Revenue in {month}: Actual ${act_usd:,.0f} vs Budget ${bud_usd:,.0f} → Variance ${variance:,.0f}.",
-        "figure": fig,
-        "values": {"actual_usd": float(act_usd), "budget_usd": float(bud_usd), "variance": float(variance)},
-    }
+    return {"summary": f"Revenue in {month}: Actual ${act_usd:,.0f} vs Budget ${bud_usd:,.0f} → Variance ${variance:,.0f}.",
+            "figure": fig, "values": {"actual_usd": float(act_usd), "budget_usd": float(bud_usd), "variance": float(variance)}}
 
 def gross_margin_trend(n_months: int = 3, data: Optional[DataBundle] = None) -> Dict[str, Any]:
     data = data or load_data()
@@ -137,16 +159,16 @@ def gross_margin_trend(n_months: int = 3, data: Optional[DataBundle] = None) -> 
         return {"summary": "Couldn't find 'account' column.", "figure": None, "values": {}}
     rev = df[df["account"].str.lower() == "revenue"].copy()
     cogs = df[df["account"].str.lower() == "cogs"].copy()
-
     rev_sum = rev.groupby("month", as_index=False).apply(lambda g: _to_usd(g, data.fx).sum()).rename(columns={None: "rev_usd"})
     cogs_sum = cogs.groupby("month", as_index=False).apply(lambda g: _to_usd(g, data.fx).sum()).rename(columns={None: "cogs_usd"})
     out = rev_sum.merge(cogs_sum, on="month", how="outer").fillna(0.0).sort_values("month")
     out["gm_pct"] = ((out["rev_usd"] - out["cogs_usd"]) / out["rev_usd"]).replace([pd.NA, pd.NaT], 0).fillna(0)
-
     m = out.tail(n_months)
+
     fig = plt.figure(figsize=(5, 3))
     plt.plot(m["month"], m["gm_pct"] * 100, marker="o")
-    plt.title(f"Gross Margin % — last {n_months} months"); plt.ylabel("GM %"); plt.xlabel("Month"); plt.xticks(rotation=45); plt.tight_layout()
+    plt.title(f"Gross Margin % — last {n_months} months"); plt.ylabel("GM %"); plt.xlabel("Month")
+    plt.xticks(rotation=45); plt.tight_layout()
     return {"summary": f"Gross Margin % trend (last {n_months} months).", "figure": fig, "values": m.to_dict(orient="list")}
 
 def opex_breakdown(month: str, data: Optional[DataBundle] = None) -> Dict[str, Any]:
@@ -207,6 +229,5 @@ def cash_runway(data: Optional[DataBundle] = None) -> Dict[str, Any]:
     cash = _normalize_cash(data.cash)
     plt.plot(cash["month"], cash["balance"], marker="o")
     plt.title("Cash balance (USD)"); plt.ylabel("USD"); plt.xlabel("Month"); plt.xticks(rotation=45); plt.tight_layout()
-
     return {"summary": f"Cash runway: {runway:.1f} months (cash ${last_cash:,.0f}, avg burn ${avg_burn:,.0f}).",
             "figure": fig, "values": {"cash_usd": last_cash, "avg_monthly_burn": avg_burn, "runway_months": runway}}
