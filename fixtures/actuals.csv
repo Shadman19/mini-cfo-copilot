@@ -1,0 +1,6 @@
+month,entity,account,currency,amount
+2025-06,US,Revenue,USD,1300000
+2025-06,US,COGS,USD,650000
+2025-06,US,Opex:Sales,USD,110000
+2025-06,US,Opex:R&D,USD,130000
+2025-06,US,Opex:G&A,USD,95000
