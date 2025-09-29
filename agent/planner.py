@@ -39,3 +39,19 @@ def classify(msg: str) -> Dict[str, Any]:
     if "runway" in text or "cash runway" in text:
         return {"intent": "cash_runway", "params": {}}
     return {"intent": "help", "params": {}}
+
+# agent/planner.py
+def classify(prompt: str):
+    prompt_l = prompt.lower()
+    if "revenue" in prompt and "budget" in prompt:
+        return {"intent": "revenue_vs_budget", "params": {"month": "2025-06"}}
+    if "gm" in prompt or "gross margin" in prompt:
+        return {"intent": "gross_margin_trend", "params": {"n_months": 3}}
+    if "opex" in prompt:
+        return {"intent": "opex_breakdown", "params": {"month": "2025-06"}}
+    if "ebitda" in prompt:
+        return {"intent": "ebitda", "params": {"month": "2025-06"}}
+    if "cash" in prompt:
+        return {"intent": "cash_runway", "params": {}}
+    return {"intent": "help", "params": {}}
+
