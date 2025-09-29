@@ -1,10 +1,6 @@
-streamlit
-pandas
-matplotlib
-pydantic
-pytest
 pandas>=2.0.0
 matplotlib>=3.7.0
 streamlit>=1.36.0
 pydantic>=2.5.0
 pytest>=7.0.0
+openpyxl>=3.1.2
