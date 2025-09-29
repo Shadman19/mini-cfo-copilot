@@ -1,14 +1,15 @@
 ---
-title: Streamlit Template Space
+title: Cfo Copilot Shadman
 emoji: 🚀
 colorFrom: red
 colorTo: red
 sdk: docker
 app_port: 8501
 tags:
-  - streamlit
+- streamlit
 pinned: false
-short_description: Streamlit template space
+short_description: Mini CFO Copilot — finance Q&A (Revenue, GM%, Opex)
+license: mit
 ---
 
 # Welcome to Streamlit!
