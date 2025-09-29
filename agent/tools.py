@@ -297,3 +297,7 @@ def cash_runway(data: Optional[DataBundle] = None) -> Dict[str, Any]:
     plt.title("Cash balance (USD)"); plt.ylabel("USD"); plt.xlabel("Month"); plt.xticks(rotation=45); plt.tight_layout()
     return {"summary": f"Cash runway: {runway:.1f} months (cash ${last_cash:,.0f}, avg burn ${avg_burn:,.0f}).",
             "figure": fig, "values": {"cash_usd": last_cash, "avg_monthly_burn": avg_burn, "runway_months": runway}}
+
+def ping() -> str:
+    return "ok"
+
