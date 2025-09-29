@@ -21,3 +21,9 @@ Built as part of the final round assignment for Software Engineering (AI) Intern
 ---
 
 ## 📂 Project Structure
+
+app.py # Streamlit entry point
+agent/ # Planner + tools
+fixtures/ # Sample CSVs (actuals, budget, fx, cash)
+tests/ # Unit tests (pytest)
+requirements.txt # Python dependencies
